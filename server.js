@@ -1,164 +1,93 @@
-const http = require("http");
-const express = require("express");
-const WebSocket = require("ws");
-const crypto = require("crypto");
+const WebSocket = require('ws');
+const http = require('http');
+const url = require('url');
 
-const app = express();
-const server = http.createServer(app);
+const AUTH_TOKEN = "2353"; // আপনার গোপন চাবি (App এর সাথে মিল থাকতে হবে)
+const port = process.env.PORT || 8080;
+
+// Render-এ রান করার জন্য প্রয়োজনীয় HTTP সার্ভার
+const server = http.createServer((req, res) => {
+    res.writeHead(200);
+    res.end("TTCS Secure Chat Server is Live!");
+});
+
 const wss = new WebSocket.Server({ server });
+const clients = new Map(); // User ID -> Socket
+const groups = new Map();  // Group ID -> Set of Sockets
 
-const users = new Map();
-const groups = new Map();
-
-function createId() {
-  return crypto.randomBytes(4).toString("hex").toUpperCase();
-}
-
-app.get("/", (req, res) => {
-  res.send("TTGS server is running");
-});
-
-wss.on("connection", (ws) => {
-  const userId = createId();
-
-  users.set(userId, {
-    ws,
-    groups: new Set()
-  });
-
-  ws.send(JSON.stringify({
-    type: "welcome",
-    id: userId
-  }));
-
-  ws.on("message", (data) => {
-    try {
-      const msg = JSON.parse(data.toString());
-
-      // Only plain text is allowed.
-      if (msg.type === "message") {
-        if (
-          typeof msg.to !== "string" ||
-          typeof msg.text !== "string" ||
-          msg.text.length === 0 ||
-          msg.text.length > 2000
-        ) {
-          return;
-        }
-
-        // Block emoji and control characters.
-        if (/[^\x20-\x7E\r\n\t]/.test(msg.text)) {
-          return;
-        }
-
-        const receiver = users.get(msg.to);
-
-        if (receiver && receiver.ws.readyState === WebSocket.OPEN) {
-          receiver.ws.send(JSON.stringify({
-            type: "message",
-            from: userId,
-            text: msg.text
-          }));
-        }
-      }
-
-      // Create temporary group
-      if (msg.type === "create_group") {
-        const groupId = createId();
-
-        groups.set(groupId, {
-          owner: userId,
-          members: new Set([userId])
-        });
-
-        users.get(userId).groups.add(groupId);
-
-        ws.send(JSON.stringify({
-          type: "group_created",
-          groupId
-        }));
-      }
-
-      // Join temporary group
-      if (msg.type === "join_group") {
-        const group = groups.get(msg.groupId);
-
-        if (!group) return;
-
-        group.members.add(userId);
-        users.get(userId).groups.add(msg.groupId);
-
-        ws.send(JSON.stringify({
-          type: "group_joined",
-          groupId: msg.groupId
-        }));
-      }
-
-      // Group text
-      if (msg.type === "group_message") {
-        const group = groups.get(msg.groupId);
-
-        if (!group || !group.members.has(userId)) return;
-
-        if (
-          typeof msg.text !== "string" ||
-          msg.text.length === 0 ||
-          msg.text.length > 2000
-        ) {
-          return;
-        }
-
-        if (/[^\x20-\x7E\r\n\t]/.test(msg.text)) {
-          return;
-        }
-
-        for (const memberId of group.members) {
-          if (memberId === userId) continue;
-
-          const member = users.get(memberId);
-
-          if (
-            member &&
-            member.ws.readyState === WebSocket.OPEN
-          ) {
-            member.ws.send(JSON.stringify({
-              type: "group_message",
-              groupId: msg.groupId,
-              from: userId,
-              text: msg.text
-            }));
-          }
-        }
-      }
-    } catch (error) {
-      console.log("Invalid message");
-    }
-  });
-
-  ws.on("close", () => {
-    const user = users.get(userId);
-
-    if (!user) return;
-
-    for (const groupId of user.groups) {
-      const group = groups.get(groupId);
-
-      if (!group) continue;
-
-      group.members.delete(userId);
-
-      // Destroy group when nobody remains.
-      if (group.members.size === 0) {
-        groups.delete(groupId);
-      }
+wss.on('connection', (ws, req) => {
+    // কানেকশন হওয়ার সময় সিক্রেট চাবিটি চেক করা হচ্ছে
+    const parameters = url.parse(req.url, true).query;
+    
+    if (parameters.auth !== AUTH_TOKEN) {
+        console.log("Access Denied: Invalid Token");
+        ws.close(1008, "Invalid Token");
+        return;
     }
 
-    users.delete(userId);
-  });
+    // ইউজারের জন্য একটি ৬ অক্ষরের র‍্যান্ডম আইডি তৈরি করা
+    const id = Math.random().toString(36).substr(2, 6).toUpperCase();
+    clients.set(id, ws);
+    console.log(`New user connected: ${id}`);
+    
+    // ইউজারকে স্বাগতম বার্তা এবং তার আইডি পাঠানো
+    ws.send(JSON.stringify({ type: 'welcome', id: id }));
+
+    ws.on('message', (data) => {
+        try {
+            const msg = JSON.parse(data);
+            
+            // প্রাইভেট মেসেজ হ্যান্ডলিং
+            if (msg.type === 'message') {
+                const target = clients.get(msg.to);
+                if (target) {
+                    target.send(JSON.stringify({ 
+                        type: 'message', 
+                        from: id, 
+                        text: msg.text 
+                    }));
+                }
+            } 
+            // নতুন গ্রুপ তৈরি করা
+            else if (msg.type === 'create_group') {
+                const gId = Math.random().toString(36).substr(2, 6).toUpperCase();
+                groups.set(gId, new Set([ws]));
+                ws.send(JSON.stringify({ type: 'group_created', groupId: gId }));
+            } 
+            // গ্রুপে জয়েন করা
+            else if (msg.type === 'join_group') {
+                if (groups.has(msg.groupId)) {
+                    groups.get(msg.groupId).add(ws);
+                    ws.send(JSON.stringify({ type: 'group_joined', groupId: msg.groupId }));
+                }
+            } 
+            // গ্রুপ মেসেজ হ্যান্ডলিং
+            else if (msg.type === 'group_message') {
+                const grp = groups.get(msg.groupId);
+                if (grp) {
+                    grp.forEach(c => {
+                        if (c !== ws) {
+                            c.send(JSON.stringify({ 
+                                type: 'group_message', 
+                                from: id, 
+                                groupId: msg.groupId, 
+                                text: msg.text 
+                            }));
+                        }
+                    });
+                }
+            }
+        } catch (e) {
+            console.error("Message error:", e.message);
+        }
+    });
+
+    ws.on('close', () => {
+        clients.delete(id);
+        console.log(`User disconnected: ${id}`);
+    });
 });
 
-const PORT = process.env.PORT || 10000;
-
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`TTGS server running on port ${PORT}`);
+server.listen(port, () => {
+    console.log(`Server is running on port ${port}`);
 });
