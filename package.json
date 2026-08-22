@@ -1,13 +1,11 @@
 {
-  "name": "ttcs",
+  "name": "ttcs-server",
   "version": "1.0.0",
-  "description": "Temporary Text Chat Server",
   "main": "server.js",
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
   "scripts": {
     "start": "node server.js"
-  },
-  "dependencies": {
-    "express": "^4.21.2",
-    "ws": "^8.18.0"
   }
 }
